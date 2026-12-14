@@ -80,6 +80,14 @@ func New(b base.Base, origenes []string, verificar handlers.VerificarGoogle) htt
 	mux.Handle("PATCH /api/note", con(h.EditarNota))
 	mux.Handle("DELETE /api/note/{id}", con(h.BorrarNota))
 
+	mux.Handle("GET /api/calendar", con(h.Calendario))
+	mux.Handle("POST /api/calendar/link", con(h.CrearEnlace))
+	// sin sesión: la pide Google Calendar, el token del enlace es la llave
+	mux.HandleFunc("GET /api/calendar/{archivo}", h.Suscripcion)
+	mux.Handle("POST /api/event", con(h.CrearHorario))
+	mux.Handle("PATCH /api/event", con(h.EditarHorario))
+	mux.Handle("DELETE /api/event/{id}", con(h.BorrarHorario))
+
 	return middleware.Cors(origenes, sinBarraFinal(mux))
 }
 

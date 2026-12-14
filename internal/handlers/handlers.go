@@ -35,5 +35,9 @@ func responderError(w http.ResponseWriter, err error) {
 		httputil.Error(w, e.status, e.mensaje)
 		return
 	}
+	if errors.Is(err, base.ErrConflicto) {
+		httputil.Error(w, http.StatusConflict, "Esto cambió mientras lo editabas. Recargá la página.")
+		return
+	}
 	httputil.Interno(w, err)
 }

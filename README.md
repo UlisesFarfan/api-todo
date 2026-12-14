@@ -15,7 +15,7 @@ SAM (Lambda arm64 + API Gateway). La base es **DynamoDB**: una sola tabla (ver `
 
 - `cmd/api`: servidor local · `cmd/lambda`: el mismo router en Lambda (runtime propio, sin SDK).
 - `internal/router`: todas las rutas en un lugar, y los tests que usan la API entera por HTTP.
-- `internal/handlers`: auth (Google, yo, salir) y tableros (workspaces, columnas, notas).
+- `internal/handlers`: auth (Google, yo, salir), tableros (workspaces, columnas, notas) y calendario (horarios y enlace iCal).
 - `internal/base`: la tabla (DynamoDB en AWS, memoria en local y en los tests).
 
 ## Datos
@@ -25,6 +25,9 @@ SAM (Lambda arm64 + API Gateway). La base es **DynamoDB**: una sola tabla (ver `
 | `U#<email>` / `PERFIL`       | el usuario (id = `sub` de su cuenta de Google)              |
 | `U#<email>` / `T#<id>`       | que ese usuario es miembro del tablero (para listar)        |
 | `T#<id>` / `TABLERO`         | el tablero entero: nombre, miembros, columnas y notas       |
+| `U#<email>` / `H#<id>`       | un horario del calendario de trabajo                        |
+| `U#<email>` / `CALENDARIO`   | el token del enlace de suscripción (para volver a mostrarlo) |
+| `C#<token>` / `CALENDARIO`   | de quién es ese enlace                                      |
 | `S#<sha256 del token>` / `SESION` | una sesión de 7 días; DynamoDB la borra al vencer (TTL) |
 
 Cada tablero es una fila porque el front siempre lo pide entero. Las columnas y notas llevan el
@@ -33,6 +36,13 @@ lleva la versión de la fila: si dos pedidos tocan el mismo tablero a la vez (el
 dos al mover una nota de columna), el segundo vuelve a leer y reintenta.
 
 Un usuario solo ve y toca sus tableros; para los ajenos la API responde 404.
+
+## Calendario de trabajo
+
+`GET /api/calendar/<token>.ics` da los horarios del usuario en formato iCalendar, para suscribirse
+desde Google Calendar. No pide sesión: quien tiene el enlace ve los horarios. `POST
+/api/calendar/link` crea el enlace, o lo cambia y apaga el anterior. Google lo tiene que poder
+leer desde internet, así que con la API en `localhost` la suscripción no funciona.
 
 ## Levantarlo en local
 
