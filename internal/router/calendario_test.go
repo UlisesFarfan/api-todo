@@ -114,3 +114,35 @@ func TestCalendario(t *testing.T) {
 	pedir(t, srv, "", "POST", "/api/calendar/link", nil).quiero(t, 401, nil)
 	pedir(t, srv, "", "POST", "/api/event", cambio).quiero(t, 401, nil)
 }
+
+func TestHorariosQueSeRepiten(t *testing.T) {
+	srv := nuevaAPI(t)
+	token := entrar(t, srv, "ana@mail.com")
+	// 2026-12-14 es lunes. A las 22 en Buenos Aires, en UTC ya es martes.
+	ev := func(repite, zona string, dias ...int) map[string]any {
+		return map[string]any{"title": "Turno " + repite, "start": "2026-12-15T01:00:00Z", "end": "2026-12-15T09:00:00Z", "repeat": repite, "tz": zona, "days": dias}
+	}
+	const bsas = "America/Argentina/Buenos_Aires"
+	for _, mal := range []map[string]any{
+		ev("yearly", bsas), ev("daily", ""), ev("daily", "Local"), ev("daily", "Marte/Olimpo\r\nX:1"),
+		ev("weekly", bsas), ev("weekly", bsas, 1, 7), ev("weekly", bsas, -1, 1), ev("weekly", bsas, 2, 3),
+	} {
+		pedir(t, srv, token, "POST", "/api/event", mal).quiero(t, 400, nil)
+	}
+	for _, bien := range []map[string]any{ev("weekly", bsas, 5, 1, 3, 1), ev("daily", bsas), ev("monthly", bsas, 1), ev("", "cualquiera", 1)} {
+		pedir(t, srv, token, "POST", "/api/event", bien).quiero(t, 201, nil)
+	}
+
+	var enlace calendarioT
+	pedir(t, srv, token, "POST", "/api/calendar/link", nil).quiero(t, 200, &enlace)
+	_, _, ics := bajarICS(t, srv, enlace.Token)
+	local := "DTSTART;TZID=" + bsas + ":20261214T220000\r\nDTEND;TZID=" + bsas + ":20261215T060000\r\nRRULE:FREQ="
+	for _, quiero := range []string{
+		local + "WEEKLY;BYDAY=MO,WE,FR\r\n", local + "DAILY\r\n", local + "MONTHLY\r\n",
+		"DTSTART:20261215T010000Z\r\nDTEND:20261215T090000Z\r\nSUMMARY:Turno\r\n",
+	} {
+		if !strings.Contains(ics, quiero) {
+			t.Errorf("falta %q en:\n%s", quiero, ics)
+		}
+	}
+}

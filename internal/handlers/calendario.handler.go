@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	_ "time/tzdata" // Lambda puede no traer las zonas horarias
 	"unicode/utf8"
 
 	"api-todo/internal/base"
@@ -19,10 +20,16 @@ import (
 // mostrarlo, y C#<token>/CALENDARIO dice de quién es.
 // shortcut: se leen siempre todos los horarios del usuario; si se juntan miles, poner la fecha en sk y pedir por rango.
 type horario struct {
-	ID          string    `json:"_id"`
-	Titulo      string    `json:"title"`
-	Inicio      time.Time `json:"start"`
-	Fin         time.Time `json:"end"`
+	ID     string    `json:"_id"`
+	Titulo string    `json:"title"`
+	Inicio time.Time `json:"start"`
+	Fin    time.Time `json:"end"`
+	// Repite: "" (una sola vez), "daily", "weekly" (los Dias, 0 es domingo) o
+	// "monthly" (el mismo número de día). Inicio y Fin son los de la primera vez.
+	Repite string `json:"repeat,omitempty"`
+	Dias   []int  `json:"days,omitempty"`
+	// Zona ("America/Argentina/Buenos_Aires") dice a qué hora y qué día se repite.
+	Zona        string    `json:"tz,omitempty"`
 	Actualizado time.Time `json:"update_at"`
 }
 
@@ -46,6 +53,36 @@ func (x *horario) validar() error {
 	}
 	if dura := x.Fin.Sub(x.Inicio); x.Inicio.IsZero() || dura <= 0 || dura > 24*time.Hour {
 		return invalido("El horario tiene que terminar después de empezar y durar hasta 24 horas.")
+	}
+	return x.validarRepeticion()
+}
+
+func (x *horario) validarRepeticion() error {
+	if x.Repite != "weekly" {
+		x.Dias = nil
+	}
+	if x.Repite == "" {
+		x.Zona = ""
+		return nil
+	}
+	if !slices.Contains([]string{"daily", "weekly", "monthly"}, x.Repite) {
+		return invalido("Elegí si se repite por día, por semana o por mes.")
+	}
+	zona, err := time.LoadLocation(x.Zona)
+	// "" y "Local" cargan, pero no dicen en qué zona está el usuario
+	if err != nil || x.Zona == "" || x.Zona == "Local" {
+		return invalido("No reconocimos tu zona horaria.")
+	}
+	if x.Repite == "weekly" {
+		slices.Sort(x.Dias)
+		x.Dias = slices.Compact(x.Dias)
+		if len(x.Dias) == 0 || x.Dias[0] < 0 || x.Dias[len(x.Dias)-1] > 6 {
+			return invalido("Elegí qué días de la semana se repite.")
+		}
+		// si no, Google muestra la primera vez como un día de más
+		if !slices.Contains(x.Dias, int(x.Inicio.In(zona).Weekday())) {
+			return invalido("El horario tiene que empezar en uno de los días en que se repite.")
+		}
 	}
 	return nil
 }
@@ -147,7 +184,7 @@ func (h *Handlers) Suscripcion(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(armarICS(horarios)))
 }
 
-// POST /api/event {title, start, end}
+// POST /api/event {title, start, end, repeat, days, tz}
 func (h *Handlers) CrearHorario(w http.ResponseWriter, r *http.Request) {
 	var x horario
 	if !httputil.LeerJSON(w, r, &x) {
@@ -157,7 +194,7 @@ func (h *Handlers) CrearHorario(w http.ResponseWriter, r *http.Request) {
 	h.guardarHorario(w, r, x, 0, http.StatusCreated)
 }
 
-// PATCH /api/event {_id, title, start, end}
+// PATCH /api/event {_id, ...}: reemplaza el horario, con todas sus repeticiones
 func (h *Handlers) EditarHorario(w http.ResponseWriter, r *http.Request) {
 	var x horario
 	if !httputil.LeerJSON(w, r, &x) {
@@ -205,6 +242,8 @@ func (h *Handlers) BorrarHorario(w http.ResponseWriter, r *http.Request) {
 
 // ---------- iCalendar (RFC 5545) ----------
 
+var diasICS = [7]string{"SU", "MO", "TU", "WE", "TH", "FR", "SA"}
+
 var escaparICS = strings.NewReplacer(`\`, `\\`, ";", `\;`, ",", `\,`)
 
 func armarICS(horarios []horario) string {
@@ -222,8 +261,16 @@ func armarICS(horarios []horario) string {
 		}
 		b.WriteString(s + "\r\n")
 	}
-	// en UTC, así no hay que describir la zona horaria
 	utc := func(t time.Time) string { return t.UTC().Format("20060102T150405Z") }
+	// Uno solo va en UTC. Si se repite va en su zona: de noche el día en UTC es otro.
+	// shortcut: la zona va solo por nombre, sin VTIMEZONE; Google la entiende, si hace falta Outlook hay que agregarlo.
+	momento := func(x horario, t time.Time) string {
+		zona, err := time.LoadLocation(x.Zona)
+		if x.Repite == "" || err != nil {
+			return ":" + utc(t)
+		}
+		return ";TZID=" + x.Zona + ":" + t.In(zona).Format("20060102T150405")
+	}
 
 	linea("BEGIN:VCALENDAR")
 	linea("VERSION:2.0")
@@ -233,8 +280,20 @@ func armarICS(horarios []horario) string {
 		linea("BEGIN:VEVENT")
 		linea("UID:" + x.ID + "@pizarra")
 		linea("DTSTAMP:" + utc(x.Actualizado))
-		linea("DTSTART:" + utc(x.Inicio))
-		linea("DTEND:" + utc(x.Fin))
+		linea("DTSTART" + momento(x, x.Inicio))
+		linea("DTEND" + momento(x, x.Fin))
+		if x.Repite != "" {
+			regla := "RRULE:FREQ=" + strings.ToUpper(x.Repite)
+			for i, d := range x.Dias {
+				if i == 0 {
+					regla += ";BYDAY="
+				} else {
+					regla += ","
+				}
+				regla += diasICS[d]
+			}
+			linea(regla)
+		}
 		linea("SUMMARY:" + escaparICS.Replace(x.Titulo))
 		linea("END:VEVENT")
 	}
